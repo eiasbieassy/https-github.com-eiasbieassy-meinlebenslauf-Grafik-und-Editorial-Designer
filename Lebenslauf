@@ -1,0 +1,1469 @@
+// 2016 Urlaubi - Employee Vacation Planner
+// Main application logic
+
+class UrlaubiApp {
+    constructor() {
+        this.employees = [];
+        this.currentEmployeeIndex = null;
+        this.selectedDates = new Set();
+        this.maxEmployees = 50;
+        this.maxDaysPerEmployee = 20;
+        this.year = 2026;
+        
+        this.init();
+    }
+
+    init() {
+        this.loadFromStorage();
+        this.setupEventListeners();
+        this.renderEmployees();
+        
+        // Add initial employee cards if none exist
+        if (this.employees.length === 0) {
+            this.addEmployee();
+            this.addEmployee();
+        }
+    }
+
+    setupEventListeners() {
+        // Header controls
+        document.getElementById('add-employee-btn').addEventListener('click', () => this.addEmployee());
+        document.getElementById('reset-all-btn').addEventListener('click', () => this.resetAll());
+        document.getElementById('clear-storage-btn').addEventListener('click', () => this.clearStorage());
+
+        // Calendar modal
+        document.getElementById('close-calendar').addEventListener('click', () => this.closeCalendarModal());
+        document.getElementById('calendar-done').addEventListener('click', () => this.confirmCalendarSelection());
+        document.getElementById('calendar-undo').addEventListener('click', () => this.undoCalendarSelection());
+        document.getElementById('calendar-cancel').addEventListener('click', () => this.cancelCalendarSelection());
+
+        // Overlap modal
+        document.getElementById('close-overlap').addEventListener('click', () => this.closeOverlapModal());
+        document.getElementById('apply-suggestion').addEventListener('click', () => this.applySuggestion());
+        document.getElementById('choose-other-days').addEventListener('click', () => this.chooseOtherDays());
+        document.getElementById('keep-days').addEventListener('click', () => this.keepDays());
+        document.getElementById('cancel-overlap').addEventListener('click', () => this.closeOverlapModal());
+
+        // Modal backdrop clicks
+        document.getElementById('calendar-modal').addEventListener('click', (e) => {
+            if (e.target.id === 'calendar-modal') this.closeCalendarModal();
+        });
+        document.getElementById('overlap-modal').addEventListener('click', (e) => {
+            if (e.target.id === 'overlap-modal') this.closeOverlapModal();
+        });
+
+        // Keyboard navigation
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                this.closeCalendarModal();
+                this.closeOverlapModal();
+            }
+        });
+    }
+
+    addEmployee() {
+        if (this.employees.length >= this.maxEmployees) {
+            this.showToast(`Maximum ${this.maxEmployees} employees allowed`, 'warning');
+            return;
+        }
+
+        const employee = {
+            id: Date.now(),
+            name: '',
+            nameConfirmed: false,
+            hasFamily: false,
+            selectedDates: [],
+            tempSelectedDates: []
+        };
+
+        this.employees.push(employee);
+        this.renderEmployees();
+        this.saveToStorage();
+    }
+
+    removeEmployee(employeeId) {
+        this.employees = this.employees.filter(emp => emp.id !== employeeId);
+        this.renderEmployees();
+        this.saveToStorage();
+        this.checkForOverlaps();
+    }
+
+    confirmEmployeeName(employeeId) {
+        const employee = this.employees.find(emp => emp.id === employeeId);
+        const input = document.querySelector(`[data-employee-id="${employeeId}"] .employee-input`);
+        
+        if (!input.value.trim()) {
+            this.showToast('Please enter a name', 'error');
+            return;
+        }
+
+        employee.name = input.value.trim();
+        employee.nameConfirmed = true;
+        this.renderEmployees();
+        this.saveToStorage();
+    }
+
+    openCalendar(employeeId) {
+        const employee = this.employees.find(emp => emp.id === employeeId);
+        if (!employee || !employee.nameConfirmed) {
+            this.showToast('Please confirm the employee name first', 'warning');
+            return;
+        }
+
+        this.currentEmployeeIndex = this.employees.findIndex(emp => emp.id === employeeId);
+        this.selectedDates = new Set(employee.selectedDates);
+        
+        this.renderCalendar();
+        this.showCalendarModal();
+    }
+
+    renderEmployees() {
+        const container = document.getElementById('employee-list');
+        container.innerHTML = '';
+
+        this.employees.forEach(employee => {
+            const card = this.createEmployeeCard(employee);
+            container.appendChild(card);
+        });
+    }
+
+    createEmployeeCard(employee) {
+        const card = document.createElement('div');
+        card.className = 'employee-card';
+        card.setAttribute('data-employee-id', employee.id);
+
+        const conflictDates = this.getConflictDatesForEmployee(employee.id);
+        const suggestedDates = employee.selectedDates.filter(date => 
+            employee.suggestedDates && employee.suggestedDates.includes(date)
+        );
+
+        card.innerHTML = `
+            <div class="employee-header">
+                <input 
+                    type="text" 
+                    class="employee-input" 
+                    placeholder="Enter your name" 
+                    value="${employee.name}"
+                    ${employee.nameConfirmed ? 'disabled' : ''}
+                >
+                <button class="confirm-btn" ${employee.nameConfirmed ? 'disabled' : ''}>
+                    ✓
+                </button>
+            </div>
+            
+            <div class="family-checkbox">
+                <input type="checkbox" id="family-${employee.id}" ${employee.hasFamily ? 'checked' : ''}>
+                <label for="family-${employee.id}">Has family (priority in conflicts)</label>
+            </div>
+            
+            ${employee.nameConfirmed ? `
+                <div class="priority-note">
+                    Priority in overlaps goes to employees with family.
+                </div>
+            ` : ''}
+            
+            <div class="employee-controls">
+                <button class="calendar-btn" ${!employee.nameConfirmed ? 'disabled' : ''}>
+                    📅 Show 2026 Calendar
+                </button>
+                <button class="remove-btn" title="Remove employee">
+                    ×
+                </button>
+            </div>
+            
+            <div class="selected-days">
+                <h4>Selected Vacation Days</h4>
+                <div class="days-count">${employee.selectedDates.length} / ${this.maxDaysPerEmployee} days selected</div>
+                <div class="days-list">
+                    ${employee.selectedDates.map(date => {
+                        let chipClass = 'day-chip';
+                        if (suggestedDates.includes(date)) chipClass += ' suggested';
+                        else if (conflictDates.includes(date)) chipClass += ' conflict';
+                        
+                        return `<span class="${chipClass}">${this.formatDate(date)}</span>`;
+                    }).join('')}
+                </div>
+            </div>
+        `;
+
+        // Add event listeners
+        const input = card.querySelector('.employee-input');
+        const confirmBtn = card.querySelector('.confirm-btn');
+        const familyCheckbox = card.querySelector(`#family-${employee.id}`);
+        const calendarBtn = card.querySelector('.calendar-btn');
+        const removeBtn = card.querySelector('.remove-btn');
+
+        if (!employee.nameConfirmed) {
+            input.addEventListener('keypress', (e) => {
+                if (e.key === 'Enter') this.confirmEmployeeName(employee.id);
+            });
+            input.addEventListener('input', (e) => {
+                employee.name = e.target.value;
+            });
+        }
+
+        confirmBtn.addEventListener('click', () => this.confirmEmployeeName(employee.id));
+        familyCheckbox.addEventListener('change', (e) => {
+            employee.hasFamily = e.target.checked;
+            this.saveToStorage();
+            this.checkForOverlaps();
+        });
+        calendarBtn.addEventListener('click', () => this.openCalendar(employee.id));
+        removeBtn.addEventListener('click', () => this.removeEmployee(employee.id));
+
+        return card;
+    }
+
+    renderCalendar() {
+        const container = document.getElementById('calendar-container');
+        const employee = this.employees[this.currentEmployeeIndex];
+        
+        document.getElementById('current-employee-name').textContent = employee.name;
+        this.updateSelectedCount();
+
+        container.innerHTML = '<div class="calendar-year"></div>';
+        const yearContainer = container.querySelector('.calendar-year');
+
+        const months = [
+            'January', 'February', 'March', 'April', 'May', 'June',
+            'July', 'August', 'September', 'October', 'November', 'December'
+        ];
+
+        const dayHeaders = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+        months.forEach((month, monthIndex) => {
+            const monthDiv = document.createElement('div');
+            monthDiv.className = 'calendar-month';
+            
+            monthDiv.innerHTML = `
+                <div class="month-header">${month} ${this.year}</div>
+                <div class="calendar-grid">
+                    ${dayHeaders.map(day => `<div class="day-header">${day}</div>`).join('')}
+                    ${this.generateMonthDays(monthIndex)}
+                </div>
+            `;
+            
+            yearContainer.appendChild(monthDiv);
+        });
+
+        this.updateSelectedDatesList();
+    }
+
+    generateMonthDays(monthIndex) {
+        const firstDay = new Date(this.year, monthIndex, 1);
+        const lastDay = new Date(this.year, monthIndex + 1, 0);
+        const startDate = new Date(firstDay);
+        startDate.setDate(startDate.getDate() - firstDay.getDay());
+
+        let html = '';
+        const today = new Date();
+        
+        for (let i = 0; i < 42; i++) {
+            const currentDate = new Date(startDate);
+            currentDate.setDate(startDate.getDate() + i);
+            
+            const dateString = this.formatDateForStorage(currentDate);
+            const isCurrentMonth = currentDate.getMonth() === monthIndex;
+            const isPast = currentDate < today;
+            const isSelected = this.selectedDates.has(dateString);
+            
+            let classes = 'calendar-day';
+            if (!isCurrentMonth || isPast) classes += ' disabled';
+            if (isSelected) classes += ' selected';
+            
+            html += `
+                <div class="${classes}" 
+                     data-date="${dateString}"
+                     ${isCurrentMonth && !isPast ? `onclick="app.toggleDate('${dateString}')"` : ''}
+                     tabindex="${isCurrentMonth && !isPast ? '0' : '-1'}"
+                     ${isCurrentMonth && !isPast ? `onkeypress="if(event.key==='Enter'||event.key===' ')app.toggleDate('${dateString}')"` : ''}>
+                    ${currentDate.getDate()}
+                </div>
+            `;
+        }
+        
+        return html;
+    }
+
+    toggleDate(dateString) {
+        if (this.selectedDates.has(dateString)) {
+            this.selectedDates.delete(dateString);
+        } else {
+            if (this.selectedDates.size >= this.maxDaysPerEmployee) {
+                this.showToast(`Maximum ${this.maxDaysPerEmployee} days allowed per employee`, 'warning');
+                return;
+            }
+            this.selectedDates.add(dateString);
+        }
+        
+        this.updateCalendarDisplay();
+        this.updateSelectedCount();
+        this.updateSelectedDatesList();
+    }
+
+    updateCalendarDisplay() {
+        document.querySelectorAll('.calendar-day').forEach(day => {
+            const dateString = day.getAttribute('data-date');
+            if (dateString && this.selectedDates.has(dateString)) {
+                day.classList.add('selected');
+            } else {
+                day.classList.remove('selected');
+            }
+        });
+    }
+
+    updateSelectedCount() {
+        document.getElementById('selected-count').textContent = this.selectedDates.size;
+    }
+
+    updateSelectedDatesList() {
+        const container = document.getElementById('selected-dates-list');
+        const sortedDates = Array.from(this.selectedDates).sort();
+        
+        container.innerHTML = sortedDates.map(date => 
+            `<span class="day-chip">${this.formatDate(date)}</span>`
+        ).join('');
+    }
+
+    showCalendarModal() {
+        const modal = document.getElementById('calendar-modal');
+        modal.classList.add('active');
+        modal.setAttribute('aria-hidden', 'false');
+        
+        // Focus management
+        const firstFocusable = modal.querySelector('button, [tabindex="0"]');
+        if (firstFocusable) firstFocusable.focus();
+    }
+
+    closeCalendarModal() {
+        const modal = document.getElementById('calendar-modal');
+        modal.classList.remove('active');
+        modal.setAttribute('aria-hidden', 'true');
+        this.currentEmployeeIndex = null;
+        this.selectedDates.clear();
+    }
+
+    confirmCalendarSelection() {
+        if (this.currentEmployeeIndex === null) return;
+        
+        const employee = this.employees[this.currentEmployeeIndex];
+        employee.selectedDates = Array.from(this.selectedDates);
+        employee.suggestedDates = null; // Clear any previous suggestions
+        
+        this.closeCalendarModal();
+        this.renderEmployees();
+        this.saveToStorage();
+        this.checkForOverlaps();
+        
+        this.showToast(`Selected ${employee.selectedDates.length} days for ${employee.name}`, 'success');
+    }
+
+    undoCalendarSelection() {
+        this.selectedDates.clear();
+        this.updateCalendarDisplay();
+        this.updateSelectedCount();
+        this.updateSelectedDatesList();
+    }
+
+    cancelCalendarSelection() {
+        this.closeCalendarModal();
+    }
+
+    checkForOverlaps() {
+        const overlaps = this.findOverlaps();
+        if (overlaps.length > 0) {
+            this.showOverlapModal(overlaps);
+        }
+    }
+
+    findOverlaps() {
+        const dateMap = new Map();
+        
+        // Build a map of dates to employees
+        this.employees.forEach(employee => {
+            if (employee.selectedDates && employee.selectedDates.length > 0) {
+                employee.selectedDates.forEach(date => {
+                    if (!dateMap.has(date)) {
+                        dateMap.set(date, []);
+                    }
+                    dateMap.get(date).push(employee);
+                });
+            }
+        });
+        
+        // Find dates with multiple employees
+        const overlaps = [];
+        dateMap.forEach((employees, date) => {
+            if (employees.length > 1) {
+                overlaps.push({
+                    date: date,
+                    employees: employees
+                });
+            }
+        });
+        
+        return overlaps;
+    }
+
+    showOverlapModal(overlaps) {
+        const modal = document.getElementById('overlap-modal');
+        const detailsContainer = document.getElementById('overlap-details');
+        const suggestionContainer = document.getElementById('suggestion-preview');
+        
+        // Render overlap details
+        detailsContainer.innerHTML = overlaps.map(overlap => `
+            <div class="overlap-group">
+                <div class="overlap-date">${this.formatDate(overlap.date)}</div>
+                <div class="overlap-employees">
+                    ${overlap.employees.map(emp => 
+                        `<span class="employee-tag ${emp.hasFamily ? 'has-family' : ''}">${emp.name}${emp.hasFamily ? ' 👨‍👩‍👧‍👦' : ''}</span>`
+                    ).join('')}
+                </div>
+            </div>
+        `).join('');
+        
+        // Generate and show suggestion
+        const suggestion = this.generateSuggestion(overlaps);
+        if (suggestion) {
+            suggestionContainer.innerHTML = `
+                <h4>Suggested Resolution:</h4>
+                <p>${suggestion.description}</p>
+            `;
+            suggestionContainer.style.display = 'block';
+            this.currentSuggestion = suggestion;
+        } else {
+            suggestionContainer.style.display = 'none';
+            this.currentSuggestion = null;
+        }
+        
+        modal.classList.add('active');
+        modal.setAttribute('aria-hidden', 'false');
+    }
+
+    generateSuggestion(overlaps) {
+        // Priority: employees with family get to keep their days
+        // For each overlap, suggest that non-family employees change their days
+        
+        const suggestions = [];
+        
+        overlaps.forEach(overlap => {
+            const familyEmployees = overlap.employees.filter(emp => emp.hasFamily);
+            const nonFamilyEmployees = overlap.employees.filter(emp => !emp.hasFamily);
+            
+            if (familyEmployees.length > 0 && nonFamilyEmployees.length > 0) {
+                // Family employees keep their days, others should change
+                nonFamilyEmployees.forEach(emp => {
+                    suggestions.push({
+                        employeeId: emp.id,
+                        removeDate: overlap.date,
+                        reason: `${emp.name} should choose a different day (priority given to family employees)`
+                    });
+                });
+            } else if (familyEmployees.length > 1) {
+                // Multiple family employees - suggest first one keeps it
+                familyEmployees.slice(1).forEach(emp => {
+                    suggestions.push({
+                        employeeId: emp.id,
+                        removeDate: overlap.date,
+                        reason: `${emp.name} should choose a different day (first family employee gets priority)`
+                    });
+                });
+            } else if (nonFamilyEmployees.length > 1) {
+                // Multiple non-family employees - suggest first one keeps it
+                nonFamilyEmployees.slice(1).forEach(emp => {
+                    suggestions.push({
+                        employeeId: emp.id,
+                        removeDate: overlap.date,
+                        reason: `${emp.name} should choose a different day (first employee gets priority)`
+                    });
+                });
+            }
+        });
+        
+        if (suggestions.length === 0) return null;
+        
+        return {
+            suggestions: suggestions,
+            description: suggestions.map(s => s.reason).join('; ')
+        };
+    }
+
+    applySuggestion() {
+        if (!this.currentSuggestion) return;
+        
+        this.currentSuggestion.suggestions.forEach(suggestion => {
+            const employee = this.employees.find(emp => emp.id === suggestion.employeeId);
+            if (employee) {
+                employee.selectedDates = employee.selectedDates.filter(date => date !== suggestion.removeDate);
+                employee.suggestedDates = employee.suggestedDates || [];
+                employee.suggestedDates.push(suggestion.removeDate);
+            }
+        });
+        
+        this.closeOverlapModal();
+        this.renderEmployees();
+        this.saveToStorage();
+        this.showToast('Suggestion applied successfully', 'success');
+    }
+
+    chooseOtherDays() {
+        if (!this.currentSuggestion || this.currentSuggestion.suggestions.length === 0) return;
+        
+        // Open calendar for the first employee who needs to change days
+        const firstSuggestion = this.currentSuggestion.suggestions[0];
+        this.closeOverlapModal();
+        this.openCalendar(firstSuggestion.employeeId);
+    }
+
+    keepDays() {
+        this.closeOverlapModal();
+        this.showToast('Keeping all selected days as-is', 'info');
+    }
+
+    closeOverlapModal() {
+        const modal = document.getElementById('overlap-modal');
+        modal.classList.remove('active');
+        modal.setAttribute('aria-hidden', 'true');
+        this.currentSuggestion = null;
+    }
+
+    getConflictDatesForEmployee(employeeId) {
+        const employee = this.employees.find(emp => emp.id === employeeId);
+        if (!employee || !employee.selectedDates) return [];
+        
+        const conflicts = [];
+        const overlaps = this.findOverlaps();
+        
+        overlaps.forEach(overlap => {
+            if (overlap.employees.some(emp => emp.id === employeeId)) {
+                conflicts.push(overlap.date);
+            }
+        });
+        
+        return conflicts;
+    }
+
+    resetAll() {
+        if (confirm('Are you sure you want to reset all data? This cannot be undone.')) {
+            this.employees = [];
+            this.addEmployee();
+            this.addEmployee();
+            this.renderEmployees();
+            this.saveToStorage();
+            this.showToast('All data has been reset', 'info');
+        }
+    }
+
+    clearStorage() {
+        if (confirm('Are you sure you want to clear all saved data? This cannot be undone.')) {
+            localStorage.removeItem('urlaubi-data');
+            this.showToast('Storage cleared', 'info');
+        }
+    }
+
+    saveToStorage() {
+        try {
+            const data = {
+                employees: this.employees,
+                timestamp: Date.now()
+            };
+            localStorage.setItem('urlaubi-data', JSON.stringify(data));
+        } catch (error) {
+            console.error('Failed to save to storage:', error);
+        }
+    }
+
+    loadFromStorage() {
+        try {
+            const data = localStorage.getItem('urlaubi-data');
+            if (data) {
+                const parsed = JSON.parse(data);
+                this.employees = parsed.employees || [];
+            }
+        } catch (error) {
+            console.error('Failed to load from storage:', error);
+            this.employees = [];
+        }
+    }
+
+    formatDate(dateString) {
+        const date = new Date(dateString);
+        return date.toLocaleDateString('en-US', { 
+            month: 'short', 
+            day: 'numeric' 
+        });
+    }
+
+    formatDateForStorage(date) {
+        return date.toISOString().split('T')[0];
+    }
+
+    showToast(message, type = 'info') {
+        const container = document.getElementById('toast-container');
+        const toast = document.createElement('div');
+        toast.className = `toast ${type}`;
+        toast.textContent = message;
+        
+        container.appendChild(toast);
+        
+        // Auto remove after 4 seconds
+        setTimeout(() => {
+            if (toast.parentNode) {
+                toast.parentNode.removeChild(toast);
+            }
+        }, 4000);
+    }
+}
+
+// Initialize the application
+let app;
+document.addEventListener('DOMContentLoaded', () => {
+    app = new UrlaubiApp();
+});
+
+// Make toggleDate available globally for onclick handlers
+window.app = {
+    toggleDate: (dateString) => {
+        if (app) app.toggleDate(dateString);
+    }
+};
+
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>2016 Urlaubi - Employee Vacation Planner</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <div class="container">
+        <!-- Header -->
+        <header class="header">
+            <h1 class="app-title">2016 Urlaubi</h1>
+            <p class="app-description">Manage employee vacation days and detect overlapping schedules</p>
+            <div class="header-controls">
+                <button id="add-employee-btn" class="btn btn-primary">
+                    <span class="icon">+</span>
+                    Add Employee
+                </button>
+                <button id="reset-all-btn" class="btn btn-secondary">
+                    <span class="icon">🔄</span>
+                    Reset All
+                </button>
+                <button id="clear-storage-btn" class="btn btn-secondary">
+                    <span class="icon">🗑️</span>
+                    Clear Storage
+                </button>
+            </div>
+        </header>
+
+        <!-- Employee List -->
+        <main class="main-content">
+            <div id="employee-list" class="employee-list">
+                <!-- Employee cards will be dynamically added here -->
+            </div>
+        </main>
+
+        <!-- Calendar Modal -->
+        <div id="calendar-modal" class="modal" role="dialog" aria-labelledby="calendar-title" aria-hidden="true">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h2 id="calendar-title">Select Vacation Days - 2026</h2>
+                    <button id="close-calendar" class="close-btn" aria-label="Close calendar">&times;</button>
+                </div>
+                <div class="modal-body">
+                    <div class="calendar-info">
+                        <p>Employee: <span id="current-employee-name"></span></p>
+                        <p>Selected days: <span id="selected-count">0</span> / 20</p>
+                    </div>
+                    <div id="calendar-container" class="calendar-container">
+                        <!-- Calendar will be generated here -->
+                    </div>
+                    <div class="selected-dates">
+                        <h3>Selected Dates:</h3>
+                        <div id="selected-dates-list" class="selected-dates-list"></div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button id="calendar-done" class="btn btn-primary">Done Selecting</button>
+                    <button id="calendar-undo" class="btn btn-secondary">Undo and Reselect</button>
+                    <button id="calendar-cancel" class="btn btn-secondary">Cancel Operation</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Overlap Alert Modal -->
+        <div id="overlap-modal" class="modal" role="dialog" aria-labelledby="overlap-title" aria-hidden="true">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h2 id="overlap-title">Vacation Day Conflicts Detected</h2>
+                    <button id="close-overlap" class="close-btn" aria-label="Close overlap alert">&times;</button>
+                </div>
+                <div class="modal-body">
+                    <div class="overlap-warning">
+                        <span class="icon">⚠️</span>
+                        <p>The following employees have overlapping vacation days:</p>
+                    </div>
+                    <div id="overlap-details" class="overlap-details">
+                        <!-- Overlap details will be populated here -->
+                    </div>
+                    <div id="suggestion-preview" class="suggestion-preview">
+                        <!-- Suggestion preview will be shown here -->
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button id="apply-suggestion" class="btn btn-success">Apply Suggestion</button>
+                    <button id="choose-other-days" class="btn btn-primary">Choose Other Days Again</button>
+                    <button id="keep-days" class="btn btn-secondary">Keep Your Days</button>
+                    <button id="cancel-overlap" class="btn btn-secondary">Cancel / Close</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Toast Notifications -->
+        <div id="toast-container" class="toast-container">
+            <!-- Toast notifications will appear here -->
+        </div>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>
+
+
+/* Reset and Base Styles */
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+    background-color: #FAFBFC;
+    color: #1A202C;
+    line-height: 1.5;
+    min-height: 100vh;
+    font-size: 16px;
+}
+
+/* Container */
+.container {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 24px;
+}
+
+/* Header */
+.header {
+    background: transparent;
+    padding: 40px 0;
+    margin-bottom: 40px;
+    text-align: left;
+}
+
+.app-title {
+    font-size: 2.25rem;
+    font-weight: 600;
+    color: #1A202C;
+    margin-bottom: 12px;
+    letter-spacing: -0.025em;
+}
+
+.app-description {
+    font-size: 1rem;
+    color: #718096;
+    margin-bottom: 32px;
+    font-weight: 400;
+}
+
+.header-controls {
+    display: flex;
+    gap: 16px;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+}
+
+/* Buttons */
+.btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 20px;
+    border: 1px solid #E2E8F0;
+    border-radius: 6px;
+    font-size: 0.875rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    text-decoration: none;
+    outline: none;
+    background: white;
+    color: #4A5568;
+}
+
+.btn:focus {
+    outline: 2px solid #3182CE;
+    outline-offset: 2px;
+}
+
+.btn-primary {
+    background-color: #3182CE;
+    color: white;
+    border-color: #3182CE;
+}
+
+.btn-primary:hover {
+    background-color: #2C5282;
+    border-color: #2C5282;
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(49, 130, 206, 0.15);
+}
+
+.btn-secondary {
+    background-color: white;
+    color: #4A5568;
+    border: 1px solid #E2E8F0;
+}
+
+.btn-secondary:hover {
+    background-color: #F7FAFC;
+    border-color: #CBD5E1;
+    transform: translateY(-1px);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+}
+
+.btn-success {
+    background-color: #38A169;
+    color: white;
+    border-color: #38A169;
+}
+
+.btn-success:hover {
+    background-color: #2F855A;
+    border-color: #2F855A;
+}
+
+.btn-warning {
+    background-color: #E53E3E;
+    color: white;
+    border-color: #E53E3E;
+}
+
+.btn-warning:hover {
+    background-color: #C53030;
+    border-color: #C53030;
+}
+
+.btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+    transform: none;
+    box-shadow: none;
+}
+
+.icon {
+    font-size: 0.875rem;
+}
+
+/* Employee List */
+.employee-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+    gap: 24px;
+}
+
+/* Employee Card */
+.employee-card {
+    background: white;
+    border-radius: 8px;
+    padding: 24px;
+    border: 1px solid #E2E8F0;
+    transition: all 0.15s ease;
+    position: relative;
+}
+
+.employee-card:hover {
+    border-color: #CBD5E1;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
+    transform: translateY(-2px);
+}
+
+.employee-header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 20px;
+}
+
+.employee-input {
+    flex: 1;
+    padding: 12px 16px;
+    border: 1px solid #E2E8F0;
+    border-radius: 6px;
+    font-size: 0.875rem;
+    transition: border-color 0.15s ease;
+    background: white;
+    color: #1A202C;
+}
+
+.employee-input:focus {
+    outline: none;
+    border-color: #3182CE;
+    box-shadow: 0 0 0 3px rgba(49, 130, 206, 0.1);
+}
+
+.employee-input:disabled {
+    background-color: #F7FAFC;
+    color: #4A5568;
+    border-color: #E2E8F0;
+}
+
+.confirm-btn {
+    width: 36px;
+    height: 36px;
+    border-radius: 6px;
+    border: 1px solid #38A169;
+    background-color: #38A169;
+    color: white;
+    font-size: 1rem;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.confirm-btn:hover {
+    background-color: #2F855A;
+    border-color: #2F855A;
+    transform: scale(1.05);
+}
+
+.confirm-btn:disabled {
+    background-color: #E2E8F0;
+    border-color: #E2E8F0;
+    color: #A0AEC0;
+    cursor: not-allowed;
+    transform: none;
+}
+
+.employee-controls {
+    display: flex;
+    gap: 12px;
+    margin-bottom: 20px;
+}
+
+.calendar-btn {
+    flex: 1;
+    padding: 12px 16px;
+    background-color: #3182CE;
+    color: white;
+    border: 1px solid #3182CE;
+    border-radius: 6px;
+    font-size: 0.875rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.calendar-btn:hover:not(:disabled) {
+    background-color: #2C5282;
+    border-color: #2C5282;
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(49, 130, 206, 0.15);
+}
+
+.calendar-btn:disabled {
+    background-color: #E2E8F0;
+    border-color: #E2E8F0;
+    color: #A0AEC0;
+    cursor: not-allowed;
+}
+
+.remove-btn {
+    width: 36px;
+    height: 36px;
+    border-radius: 6px;
+    border: 1px solid #E53E3E;
+    background-color: #E53E3E;
+    color: white;
+    font-size: 1rem;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.remove-btn:hover {
+    background-color: #C53030;
+    border-color: #C53030;
+}
+
+.family-checkbox {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 16px;
+    font-size: 0.875rem;
+    color: #4A5568;
+}
+
+.family-checkbox input[type="checkbox"] {
+    width: 16px;
+    height: 16px;
+    accent-color: #3182CE;
+}
+
+.priority-note {
+    background-color: #FEF5E7;
+    border: 1px solid #F6E05E;
+    border-radius: 6px;
+    padding: 12px 16px;
+    font-size: 0.875rem;
+    color: #744210;
+    margin-bottom: 16px;
+    line-height: 1.4;
+}
+
+.selected-days {
+    margin-top: 16px;
+}
+
+.selected-days h4 {
+    font-size: 0.875rem;
+    color: #2D3748;
+    margin-bottom: 8px;
+    font-weight: 600;
+}
+
+.days-count {
+    font-size: 0.75rem;
+    color: #718096;
+    margin-bottom: 12px;
+}
+
+.days-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.day-chip {
+    background-color: #EBF8FF;
+    color: #2B6CB0;
+    padding: 4px 8px;
+    border-radius: 4px;
+    font-size: 0.75rem;
+    font-weight: 500;
+    border: 1px solid #BEE3F8;
+}
+
+.day-chip.suggested {
+    background-color: #F0FFF4;
+    color: #2F855A;
+    border-color: #C6F6D5;
+}
+
+.day-chip.conflict {
+    background-color: #FED7D7;
+    color: #C53030;
+    border-color: #FEB2B2;
+}
+
+/* Modal Styles */
+.modal {
+    display: none;
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background-color: rgba(0, 0, 0, 0.4);
+    z-index: 1000;
+    backdrop-filter: blur(4px);
+}
+
+.modal.active {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+}
+
+.modal-content {
+    background: white;
+    border-radius: 8px;
+    max-width: 90vw;
+    max-height: 90vh;
+    overflow-y: auto;
+    border: 1px solid #E2E8F0;
+    animation: modalSlideIn 0.2s ease;
+}
+
+@keyframes modalSlideIn {
+    from {
+        opacity: 0;
+        transform: scale(0.95) translateY(-10px);
+    }
+    to {
+        opacity: 1;
+        transform: scale(1) translateY(0);
+    }
+}
+
+.modal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 24px 32px 16px;
+    border-bottom: 1px solid #E2E8F0;
+}
+
+.modal-header h2 {
+    font-size: 1.25rem;
+    font-weight: 600;
+    color: #1A202C;
+}
+
+.close-btn {
+    width: 32px;
+    height: 32px;
+    border: none;
+    background: none;
+    font-size: 1.25rem;
+    color: #718096;
+    cursor: pointer;
+    border-radius: 4px;
+    transition: all 0.15s ease;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.close-btn:hover {
+    background-color: #F7FAFC;
+    color: #1A202C;
+}
+
+.modal-body {
+    padding: 24px 32px;
+}
+
+.modal-footer {
+    display: flex;
+    gap: 12px;
+    padding: 16px 32px 24px;
+    border-top: 1px solid #E2E8F0;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+}
+
+/* Calendar Styles */
+.calendar-info {
+    background-color: #F7FAFC;
+    border-radius: 6px;
+    padding: 16px;
+    margin-bottom: 24px;
+    border: 1px solid #E2E8F0;
+}
+
+.calendar-info p {
+    margin-bottom: 4px;
+    font-size: 0.875rem;
+    color: #4A5568;
+}
+
+.calendar-container {
+    margin-bottom: 24px;
+}
+
+.calendar-year {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 24px;
+}
+
+.calendar-month {
+    background-color: #F7FAFC;
+    border-radius: 6px;
+    padding: 16px;
+    border: 1px solid #E2E8F0;
+}
+
+.month-header {
+    text-align: center;
+    font-weight: 600;
+    margin-bottom: 12px;
+    color: #1A202C;
+    font-size: 0.875rem;
+}
+
+.calendar-grid {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 2px;
+}
+
+.day-header {
+    text-align: center;
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: #718096;
+    padding: 8px 4px;
+}
+
+.calendar-day {
+    aspect-ratio: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.75rem;
+    cursor: pointer;
+    border-radius: 4px;
+    transition: all 0.15s ease;
+    background-color: white;
+    border: 1px solid transparent;
+    color: #4A5568;
+}
+
+.calendar-day:hover {
+    background-color: #EBF8FF;
+    border-color: #3182CE;
+}
+
+.calendar-day.selected {
+    background-color: #3182CE;
+    color: white;
+    border-color: #3182CE;
+}
+
+.calendar-day.disabled {
+    color: #CBD5E1;
+    cursor: not-allowed;
+}
+
+.calendar-day.disabled:hover {
+    background-color: white;
+    border-color: transparent;
+}
+
+.selected-dates {
+    background-color: #F7FAFC;
+    border-radius: 6px;
+    padding: 16px;
+    border: 1px solid #E2E8F0;
+}
+
+.selected-dates h3 {
+    font-size: 0.875rem;
+    margin-bottom: 12px;
+    color: #1A202C;
+    font-weight: 600;
+}
+
+.selected-dates-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+/* Overlap Modal Styles */
+.overlap-warning {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background-color: #FEF5E7;
+    border: 1px solid #F6E05E;
+    border-radius: 6px;
+    padding: 16px;
+    margin-bottom: 24px;
+}
+
+.overlap-warning .icon {
+    font-size: 1.25rem;
+}
+
+.overlap-details {
+    margin-bottom: 24px;
+}
+
+.overlap-group {
+    background-color: #F7FAFC;
+    border-radius: 6px;
+    padding: 16px;
+    margin-bottom: 16px;
+    border: 1px solid #E2E8F0;
+}
+
+.overlap-date {
+    font-weight: 600;
+    color: #1A202C;
+    margin-bottom: 8px;
+    font-size: 0.875rem;
+}
+
+.overlap-employees {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.employee-tag {
+    background-color: #EBF8FF;
+    color: #2B6CB0;
+    padding: 4px 12px;
+    border-radius: 16px;
+    font-size: 0.75rem;
+    font-weight: 500;
+    border: 1px solid #BEE3F8;
+}
+
+.employee-tag.has-family {
+    background-color: #F0FFF4;
+    color: #2F855A;
+    border-color: #C6F6D5;
+}
+
+.suggestion-preview {
+    background-color: #F0FFF4;
+    border: 1px solid #C6F6D5;
+    border-radius: 6px;
+    padding: 16px;
+    margin-bottom: 16px;
+}
+
+.suggestion-preview h4 {
+    color: #2F855A;
+    margin-bottom: 8px;
+    font-size: 0.875rem;
+    font-weight: 600;
+}
+
+/* Toast Notifications */
+.toast-container {
+    position: fixed;
+    top: 20px;
+    right: 20px;
+    z-index: 2000;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.toast {
+    background: white;
+    border-radius: 6px;
+    padding: 16px 20px;
+    border: 1px solid #E2E8F0;
+    border-left: 4px solid #3182CE;
+    max-width: 350px;
+    animation: toastSlideIn 0.2s ease;
+    font-size: 0.875rem;
+    color: #1A202C;
+}
+
+.toast.error {
+    border-left-color: #E53E3E;
+}
+
+.toast.success {
+    border-left-color: #38A169;
+}
+
+.toast.warning {
+    border-left-color: #D69E2E;
+}
+
+@keyframes toastSlideIn {
+    from {
+        opacity: 0;
+        transform: translateX(100%);
+    }
+    to {
+        opacity: 1;
+        transform: translateX(0);
+    }
+}
+
+/* Responsive Design */
+@media (max-width: 768px) {
+    .container {
+        padding: 16px;
+    }
+    
+    .header {
+        padding: 32px 0;
+    }
+    
+    .app-title {
+        font-size: 1.875rem;
+    }
+    
+    .header-controls {
+        flex-direction: column;
+        align-items: stretch;
+    }
+    
+    .employee-list {
+        grid-template-columns: 1fr;
+    }
+    
+    .modal-content {
+        margin: 10px;
+        max-width: calc(100vw - 20px);
+    }
+    
+    .modal-header,
+    .modal-body,
+    .modal-footer {
+        padding-left: 20px;
+        padding-right: 20px;
+    }
+    
+    .calendar-year {
+        grid-template-columns: 1fr;
+    }
+    
+    .modal-footer {
+        flex-direction: column;
+    }
+    
+    .toast-container {
+        left: 20px;
+        right: 20px;
+    }
+    
+    .toast {
+        max-width: none;
+    }
+}
+
+/* Focus and Accessibility */
+.btn:focus,
+.employee-input:focus,
+.calendar-day:focus {
+    outline: 2px solid #3182CE;
+    outline-offset: 2px;
+}
+
+.calendar-day:focus {
+    outline-offset: 1px;
+}
+
+/* Screen reader only content */
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
